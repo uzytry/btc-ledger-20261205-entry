@@ -8,7 +8,9 @@
 # Entries: buy pullbacks toward the fast EMA inside a confirmed uptrend
 # (EMA fast > slow and rising, 48-step momentum strong, all three assets
 # confirming, signal persistent, volatility gated). Winners are pressed with
-# add-ons; exits are a stop-loss, a lock-in trailing stop, and trend breaks.
+# add-ons; exits are a stop-loss, a lock-in trailing stop (with a confirmed
+# tight band that catches rollovers earlier than one-candle dips), a
+# failed-dip cut for entries that never follow through, and trend breaks.
 # A drawdown guard flattens everything on a deep slide, exposure is trimmed
 # as all-time drawdown grows, and a guaranteed late trade keeps the entry
 # prize-eligible even in a dead-flat window. See STRATEGY.md.
@@ -41,9 +43,12 @@ P = dict(
     trail=0.013,
     trail_arm=0.012,
     lock_frac=0.15,
+    lock_tight=0.85,
+    fail_hold=10,
+    fail_gain=0.004,
     derisk_dd=0.012,
     derisk_cap=0.35,
-    pyr_thr=0.01,
+    pyr_thr=0.007,
     size_base=20,
     size_strong=70,
     add_pct=30,
@@ -85,6 +90,8 @@ class Bot:
         self.above_slow = {}
         self.sig_run = {}
         self.last_trim = {}
+        self.prev_close = {}
+        self.peak_step = {}
         self.mom_now = {}
         self.mom48_now = {}
         self.trades_done = 0
@@ -126,6 +133,7 @@ class Bot:
                 self.entry_px[a] = (old_px * old_q + fill_px * q) / new_q if new_q else fill_px
                 if old_q == 0:
                     self.pos_peak[a] = fill_px
+                    self.peak_step[a] = self.step
                     self.fill_step[a] = self.step
                 self.qty[a] = new_q
             else:
@@ -137,6 +145,7 @@ class Bot:
                     self.qty[a] = 0
                     self.entry_px.pop(a, None)
                     self.pos_peak.pop(a, None)
+                    self.peak_step.pop(a, None)
         self.pending = keep
 
     def _step_end(self):
@@ -224,6 +233,8 @@ class Bot:
         self.latest[asset] = c
         close_f = c / PBTC
         ema_f, ema_s, mom, mom48, slope_up, vol = self._indicators(asset, close_f)
+        prev_close = self.prev_close.get(asset, close_f)
+        self.prev_close[asset] = close_f
         qty = self.qty.get(asset, 0)
         e = self.equity()
         pos_val = self._value(qty, c) if qty > 0 else 0
@@ -284,9 +295,11 @@ class Bot:
             unreal = close_f / entry - 1.0 if entry > 0 else 0.0
             if close_f > self.pos_peak.get(asset, close_f):
                 self.pos_peak[asset] = close_f
+                self.peak_step[asset] = self.step
             peak = self.pos_peak.get(asset, close_f)
             giveback = 1.0 - close_f / peak if peak > 0 else 0.0
             peak_gain = peak / entry - 1.0 if entry > 0 else 0.0
+            lock_thr = max(P["trail"], peak_gain * P["lock_frac"])
             exit_now = False
             stop_exit = False
             held_steps = self.step - self.fill_step.get(asset, self.step)
@@ -295,7 +308,27 @@ class Bot:
             elif unreal <= -P["sl"]:
                 exit_now = True
                 stop_exit = True
-            elif peak_gain >= P["trail_arm"] and giveback >= max(P["trail"], peak_gain * P["lock_frac"]):
+            elif peak_gain >= P["trail_arm"] and giveback >= lock_thr:
+                exit_now = True
+                stop_exit = True
+            elif (
+                peak_gain >= P["trail_arm"]
+                and giveback >= P["lock_tight"] * lock_thr
+                and self.step - self.peak_step.get(asset, self.step) >= 2
+                and close_f < prev_close
+            ):
+                # confirmed lock-in: inside the tight band, two lower closes
+                # since the peak mark a rollover, not a one-candle dip
+                exit_now = True
+                stop_exit = True
+            elif (
+                held_steps >= P["fail_hold"]
+                and peak_gain < P["fail_gain"]
+                and mom is not None
+                and mom < 0
+                and close_f < ema_f
+            ):
+                # failed dip: no follow-through and momentum gone; cut it
                 exit_now = True
                 stop_exit = True
             elif held_steps >= P["min_hold"] and close_f < ema_s and (mom48 is None or mom48 < 0.002):
