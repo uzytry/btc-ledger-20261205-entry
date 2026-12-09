@@ -8,7 +8,7 @@
 # Entries: buy pullbacks toward the fast EMA inside a confirmed uptrend
 # (EMA fast > slow and rising, 48-step momentum strong, all three assets
 # confirming, signal persistent, volatility gated). Winners are pressed with
-# add-ons; exits are a stop-loss, a lock-in trailing stop (with a confirmed
+# 35% add-ons up to an 85% per-asset cap; exits are a stop-loss, a lock-in trailing stop (with a confirmed
 # tight band that catches rollovers earlier than one-candle dips), a
 # failed-dip cut for entries that never follow through, and trend breaks.
 # A drawdown guard flattens everything on a deep slide, exposure is trimmed
@@ -44,15 +44,15 @@ P = dict(
     trail_arm=0.012,
     lock_frac=0.15,
     lock_tight=0.85,
-    fail_hold=10,
+    fail_hold=12,
     fail_gain=0.004,
     derisk_dd=0.012,
     derisk_cap=0.35,
     pyr_thr=0.007,
     size_base=20,
     size_strong=70,
-    add_pct=30,
-    asset_cap=0.75,
+    add_pct=35,
+    asset_cap=0.85,
     total_cap=0.85,
     dd_guard=0.02,
     dd_cooldown=36,
@@ -62,6 +62,7 @@ P = dict(
     breakout_len=12,
     min_hold=5,
     total_steps=288,
+    insure_pct=22,
 )
 
 HOLD = {"action": "hold"}
@@ -368,7 +369,7 @@ class Bot:
         if self.trades_done == 0 and not self.pending and self.step >= P["total_steps"] - 56:
             best = max(self.mom48_now.items(), key=lambda kv: (kv[1] is not None, kv[1] or -9), default=(None, None))
             if best[0] == asset:
-                pct = self._buy_pct(asset, 20, e)
+                pct = self._buy_pct(asset, P["insure_pct"], e)
                 if pct:
                     return self._buy(asset, pct, e, t)
             return HOLD
